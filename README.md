@@ -69,9 +69,37 @@
 
 ## Decepticon Desktop — Early Access
 
-Coming soon to **macOS, Windows, and Linux**. Join the waitlist to be among the first notified when early access opens.
+The packaged desktop release is not available yet. The Dioxus Rust UI is available in the source tree as a developer preview under [`clients/desktop-rs`](clients/desktop-rs/README.md). Join the waitlist to be notified when packaged early access opens.
 
 **[Join the Desktop waitlist →](https://tally.so/r/6DxRLJ?utm_source=github)**
+
+### Run the desktop UI from source
+
+Run these commands from the repository root. The UI needs the existing local
+`work_server` binary; it does not replace or build the agent runtime itself.
+Install the platform development libraries listed in the
+[desktop workspace guide](clients/desktop-rs/README.md#platform-requirements)
+first.
+
+On Linux and macOS, build the service and launch the UI with:
+
+```sh
+scripts/dev-rust.sh build --locked --bin work_server
+export DECEPTICON_DESKTOP_WORK_SERVER="$(scripts/dev-rust.sh --print-target-dir)/debug/work_server"
+cargo run --manifest-path clients/desktop-rs/Cargo.toml -p decepticon-ui
+```
+
+On Windows PowerShell, use:
+
+```powershell
+cargo build --locked --manifest-path runtime/quantum-agent/Cargo.toml --bin work_server
+$env:DECEPTICON_DESKTOP_WORK_SERVER = "$PWD\runtime\quantum-agent\target\debug\work_server.exe"
+cargo run --manifest-path clients/desktop-rs/Cargo.toml -p decepticon-ui
+```
+
+If the intake engine has not been configured yet, run `decepticon onboard` in a
+terminal before creating an engagement. Packaging commands and the current
+backend limitations are documented in the [desktop workspace guide](clients/desktop-rs/README.md).
 
 ---
 
@@ -156,7 +184,7 @@ Product priority, in order. A later item does not ship ahead of an earlier one. 
 
 1. **Port Decepticon to Rust.** In progress. The installable release is still the Python CLI and Compose stack. Live source Compose starts the Quantum image.
 2. **Migrate the agent runtime to Quantum Agent.** The same cutover as the Rust port, not a second rewrite. Tracked as the [v3.0.0 parity gate](https://github.com/BitterSecurity/Decepticon/issues/1254). Live source Compose starts `decepticon-quantum-agent` and execs `decepticon-quantum-server`. Published `v2.2.2` still uses `decepticon-langgraph` and `langgraph dev`. The [public scoreboard](docs/v3-parity.md) stays open until every gate is met.
-3. **Release the desktop app.** The Tauri work shell in `clients/desktop` attaches to the Rust `work_server`. It is not in the installer. The current OSS runtime does not yet answer intake turns or authorize a run from that shell.
+3. **Release the desktop app.** The Dioxus Rust source UI in `clients/desktop-rs` and the older Tauri shell in `clients/desktop` use the local Rust `work_server`. Neither is in the installer. The current OSS runtime does not yet answer intake turns or authorize a run from those shells.
 4. **Release the mobile app.** Not started in the public tree. There is no `clients/mobile` directory and no mobile repository.
 5. **Integrate Decepticon and AutoBot.** A non-human, AI-native security system. The mechanism is continuous offensive and defensive interaction, not a one-shot report. [AutoBot](https://github.com/BitterSecurity/AutoBot) is a separate pre-release project. The Quantum image registers graph `autobot` only when `DECEPTICON_ENABLE_BLUE=1` and a Blue model name is set. Live source Compose starts that Quantum image and does not install `bs-autobot`. Published `v2.2.2` still installs `bs-autobot` on the Python path when Blue is enabled. A measured Blue model turn remains open ([#1301](https://github.com/BitterSecurity/Decepticon/issues/1301)).
 
