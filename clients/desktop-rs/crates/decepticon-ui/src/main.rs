@@ -133,6 +133,14 @@ h1 { max-width: 710px; margin: 13px 0 13px; font-size: clamp(36px, 5vw, 58px); f
 .badge { flex: 0 0 auto; padding: 6px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; font-weight: 650; }
 .badge.attention { border-color: color-mix(in srgb, var(--warning) 30%, var(--line)); color: var(--warning); }
 .empty-state { display: grid; place-items: center; min-height: 126px; padding: 18px; border: 1px dashed var(--line); border-radius: 13px; color: var(--muted); font-size: 12px; text-align: center; }
+.service-failure { display: grid; gap: 14px; margin-top: 8px; padding: 19px; border: 1px solid color-mix(in srgb, var(--danger-border) 42%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--danger-wash) 7%, var(--surface)); }
+.service-failure h2 { margin: 0; color: var(--ink); font-size: 16px; }
+.service-failure p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.service-failure strong { color: var(--ink); }
+.service-failure pre { overflow-x: auto; margin: 8px 0 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--surface-subtle); font-size: 11px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.service-failure details { color: var(--muted); font-size: 11px; }
+.service-failure summary { width: fit-content; cursor: pointer; }
+.service-indicator.unavailable { background: var(--danger); }
 .loading { display: inline-flex; align-items: center; gap: 10px; color: var(--muted); }
 .spinner { width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 .error { margin-top: 22px; padding: 13px 15px; border: 1px solid color-mix(in srgb, var(--danger-border) 42%, var(--line)); border-radius: 11px; color: var(--danger); background: color-mix(in srgb, var(--danger-wash) 8%, var(--surface)); font-size: 12px; }
@@ -485,11 +493,11 @@ fn App() -> Element {
         }
     });
 
-    let connection = if state.read().error.is_some() && state.read().connection_mode.is_none() {
-        "Unavailable"
-    } else {
-        connection_label(state.read().connection_mode)
-    };
+    let connection = app_connection_label(
+        startup.is_err(),
+        state.read().error.is_some(),
+        state.read().connection_mode,
+    );
     let loading = state.read().loading;
     let work_count = state.read().works.len();
     let active_id = state
@@ -603,7 +611,7 @@ fn App() -> Element {
                 footer { class: "sidebar-footer",
                     div { class: "service-label", "Work service" }
                     div { class: "service-state",
-                        span { class: if state.read().connection_mode.is_some() { "service-indicator ready" } else { "service-indicator" } }
+                        span { class: service_indicator_class(connection, state.read().connection_mode.is_some()) }
                         span { "{connection}" }
                     }
                     div { class: "service-path", "{home_label()}" }
@@ -846,6 +854,10 @@ fn NewEngagement(
     let execution_poll_target_tx = use_context::<watch::Sender<Option<ExecutionPollTarget>>>();
     let status_api = startup.as_ref().ok().cloned();
     let startup_error = startup.as_ref().err().cloned();
+    let startup_failed = startup.is_err();
+    let missing_work_server = startup_error
+        .as_deref()
+        .is_some_and(is_missing_work_server_error);
     let mut status_resource = use_resource(move || {
         let status_api = status_api.clone();
         let startup_error = startup_error.clone();
@@ -855,11 +867,16 @@ fn NewEngagement(
                 Some(api) => match tokio::time::timeout(Duration::from_secs(35), api.intake_status())
                     .await
                 {
-                    Err(_) => Err(
-                        "Checking the local engine setup timed out. Check the service connection and try again."
-                            .into(),
-                    ),
-                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(_) => {
+                        let message = "The local work service did not answer in time.".to_owned();
+                        state.write().set_error(message.clone());
+                        Err(message)
+                    }
+                    Ok(Err(error)) => {
+                        let message = error.to_string();
+                        state.write().set_error(message.clone());
+                        Err(message)
+                    }
                     Ok(Ok(status)) => {
                         state.write().error = None;
                         state.write().set_intake_status(status.clone());
@@ -895,12 +912,34 @@ fn NewEngagement(
                     }
                 },
                 Some(Err(message)) => rsx! {
-                    div { class: "empty-state error", role: "alert",
-                        p { "{message}" }
-                        button {
-                            class: "secondary",
-                            onclick: move |_| status_resource.restart(),
-                            "Try again"
+                    div { class: "service-failure", role: "alert",
+                        h2 {
+                            if missing_work_server { "The local work service is missing" }
+                            else { "The local work service could not be checked" }
+                        }
+                        if missing_work_server {
+                            p { "Decepticon Desktop needs the local " code { "work_server" } " program to load and save engagements. It was not found, so creating work is unavailable." }
+                            p { strong { "If you are running from the source checkout" } " — open a terminal at the repository root, run:" }
+                            pre { "{work_server_build_command()}" }
+                            p { "Close this window first. Then, from the repository root, run these commands to point the debug app at the service and launch it:" }
+                            pre { "{work_server_launch_command()}" }
+                            p { strong { "If you installed a packaged app" } " — install or extract the complete Decepticon Desktop package. It must include the " code { "work_server" } " resource. If it is missing, rebuild the package with:" }
+                            pre { "{desktop_package_command()}" }
+                        } else {
+                            if !startup_failed {
+                                p { "The service did not answer. Check that it is running, then try again. If the check still fails, restart the app and review the technical detail below." }
+                                button {
+                                    class: "secondary",
+                                    onclick: move |_| status_resource.restart(),
+                                    "Check again"
+                                }
+                            } else {
+                                p { "The app failed before it could contact the local service. Fix the issue shown in the technical detail below, then close and reopen Decepticon Desktop." }
+                            }
+                        }
+                        details {
+                            summary { "Technical detail" }
+                            pre { "{message}" }
                         }
                     }
                 },
@@ -1682,6 +1721,73 @@ fn connection_label(mode: Option<ConnectionMode>) -> &'static str {
     }
 }
 
+fn app_connection_label(
+    startup_failed: bool,
+    request_failed: bool,
+    mode: Option<ConnectionMode>,
+) -> &'static str {
+    if startup_failed || (request_failed && mode.is_none()) {
+        "Unavailable"
+    } else {
+        connection_label(mode)
+    }
+}
+
+fn service_indicator_class(label: &str, connected: bool) -> &'static str {
+    if connected {
+        "service-indicator ready"
+    } else if label == "Unavailable" {
+        "service-indicator unavailable"
+    } else {
+        "service-indicator"
+    }
+}
+
+fn is_missing_work_server_error(message: &str) -> bool {
+    message.starts_with("work_server not found")
+        || message.starts_with("work_server binary not found")
+}
+
+#[cfg(windows)]
+fn work_server_build_command() -> &'static str {
+    "cargo build --locked --manifest-path runtime/quantum-agent/Cargo.toml --bin work_server"
+}
+
+#[cfg(not(windows))]
+fn work_server_build_command() -> &'static str {
+    "scripts/dev-rust.sh build --locked --bin work_server"
+}
+
+#[cfg(windows)]
+fn work_server_launch_command() -> &'static str {
+    "$env:DECEPTICON_DESKTOP_WORK_SERVER = \"$PWD\\runtime\\quantum-agent\\target\\debug\\work_server.exe\"\ncargo run --manifest-path clients\\desktop-rs\\Cargo.toml -p decepticon-ui"
+}
+
+#[cfg(not(windows))]
+fn work_server_launch_command() -> &'static str {
+    "export DECEPTICON_DESKTOP_WORK_SERVER=\"$(scripts/dev-rust.sh --print-target-dir)/debug/work_server\"\ncargo run --manifest-path clients/desktop-rs/Cargo.toml -p decepticon-ui"
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_package_command() -> &'static str {
+    "clients/desktop-rs/scripts/package-linux.sh"
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_package_command() -> &'static str {
+    "clients/desktop-rs/scripts/package-macos.sh"
+}
+
+#[cfg(target_os = "windows")]
+fn desktop_package_command() -> &'static str {
+    "powershell -ExecutionPolicy Bypass -File clients/desktop-rs/scripts/package-windows.ps1"
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn desktop_package_command() -> &'static str {
+    "See clients/desktop-rs/README.md for a package script for your platform."
+}
+
 fn home_label() -> String {
     std::env::var_os("DECEPTICON_HOME")
         .map(PathBuf::from)
@@ -1847,6 +1953,36 @@ mod tests {
         assert!(html.contains("Loopback TCP port 43127"));
         assert!(html.contains("Not configured"));
         assert!(html.contains("decepticon onboard"));
+    }
+
+    #[test]
+    fn failed_service_setup_is_not_labeled_as_connecting() {
+        assert_eq!(app_connection_label(true, false, None), "Unavailable");
+        assert_eq!(app_connection_label(false, true, None), "Unavailable");
+        assert_eq!(
+            app_connection_label(false, true, Some(ConnectionMode::Attached)),
+            "Attached"
+        );
+        assert_eq!(
+            service_indicator_class("Unavailable", false),
+            "service-indicator unavailable"
+        );
+    }
+
+    #[test]
+    fn missing_work_server_has_specific_recovery_guidance() {
+        assert!(is_missing_work_server_error(
+            "work_server not found; build runtime/quantum-agent work_server or bundle work_server"
+        ));
+        assert!(is_missing_work_server_error(
+            "work_server binary not found at /tmp/work_server"
+        ));
+        assert!(!is_missing_work_server_error(
+            "Protected local Work endpoint unavailable"
+        ));
+        assert!(work_server_build_command().contains("work_server"));
+        assert!(work_server_launch_command().contains("DECEPTICON_DESKTOP_WORK_SERVER"));
+        assert!(desktop_package_command().contains("package-"));
     }
 
     fn event(content: serde_json::Value) -> decepticon_ui_api::ExecutionEvent {
