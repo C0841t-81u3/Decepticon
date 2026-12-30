@@ -555,6 +555,24 @@ impl WorkApi {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<T, ApiError> {
+        timeout(
+            STARTUP_TIMEOUT + REQUEST_TIMEOUT + Duration::from_secs(5),
+            self.request_inner(method, path, body),
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                "The local work service did not respond in time. Check the service connection and try again.",
+            )
+        })?
+    }
+
+    async fn request_inner<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<T, ApiError> {
         let mut guard = self.inner.connection.lock().await;
         let stopped = match guard.as_mut() {
             Some(Connection::Owned(owned)) => owned

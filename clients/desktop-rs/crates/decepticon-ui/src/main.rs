@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     process,
+    time::Duration,
 };
 
 use decepticon_ui_api::{
@@ -843,26 +844,35 @@ fn NewEngagement(
     let startup = use_context::<Result<WorkApi, String>>();
     let poll_target_tx = use_context::<watch::Sender<Option<IntakePollTarget>>>();
     let execution_poll_target_tx = use_context::<watch::Sender<Option<ExecutionPollTarget>>>();
-    use_hook(|| {
-        state.write().intake_status = None;
-    });
     let status_api = startup.as_ref().ok().cloned();
-    use_future(move || {
+    let startup_error = startup.as_ref().err().cloned();
+    let mut status_resource = use_resource(move || {
         let status_api = status_api.clone();
+        let startup_error = startup_error.clone();
+        let mut state = state;
         async move {
             match status_api {
-                Some(api) => match api.intake_status().await {
-                    Ok(status) => {
+                Some(api) => match tokio::time::timeout(Duration::from_secs(35), api.intake_status())
+                    .await
+                {
+                    Err(_) => Err(
+                        "Checking the local engine setup timed out. Check the service connection and try again."
+                            .into(),
+                    ),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Ok(Ok(status)) => {
                         state.write().error = None;
-                        state.write().set_intake_status(status);
+                        state.write().set_intake_status(status.clone());
+                        Ok(status)
                     }
-                    Err(error) => state.write().set_error(error.to_string()),
                 },
-                None => {}
+                None => Err(startup_error.unwrap_or_else(|| {
+                    "The local work service could not be started. Check its installation and try again.".into()
+                })),
             }
         }
     });
-    let intake_status = state.read().intake_status.clone();
+    let status_result = status_resource.read().clone();
     let error = state.read().error.clone();
     let api = startup.as_ref().ok().cloned();
     rsx! {
@@ -875,27 +885,33 @@ fn NewEngagement(
                 }
                 button { class: "secondary", onclick: move |_| screen.set(Screen::Launcher), "Back to work list" }
             }
-            if let Some(message) = error.clone() {
+            if status_result.as_ref().is_some_and(Result::is_ok) && let Some(message) = error.clone() {
                 div { class: "error", role: "alert", "{message}" }
             }
-            match intake_status {
+            match status_result {
                 None => rsx! {
                     div { class: "empty-state", role: "status",
-                        if error.is_some() {
-                            "The local engine setup could not be checked. Check the service connection, then return to this screen to try again."
-                        } else {
-                            span { class: "loading", span { class: "spinner" } "Checking local engine setup…" }
+                        span { class: "loading", span { class: "spinner" } "Checking local engine setup…" }
+                    }
+                },
+                Some(Err(message)) => rsx! {
+                    div { class: "empty-state error", role: "alert",
+                        p { "{message}" }
+                        button {
+                            class: "secondary",
+                            onclick: move |_| status_resource.restart(),
+                            "Try again"
                         }
                     }
                 },
-                Some(status) if !status.configured => rsx! {
+                Some(Ok(status)) if !status.configured => rsx! {
                     div { class: "setup-empty", role: "status",
                         div { class: "setup-icon", "!" }
                         h2 { "The intake engine is not configured yet" }
                         p { "The local work service has no configured intake model. Run " code { "decepticon onboard" } " in a terminal, then return here." }
                     }
                 },
-                Some(_) => rsx! {
+                Some(Ok(_)) => rsx! {
                     form {
                         class: "composer-card",
                         onsubmit: {
